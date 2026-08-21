@@ -31,7 +31,9 @@ abstract contract BaseTest is Test {
     function setUp() public virtual {
         chip = new MockERC20();
 
-        vm.prank(owner);
+        // owner is set via the constructor arg, so no prank is needed here. A dangling
+        // vm.prank before a `new` (CREATE) is not consumed as a plain call under newer
+        // foundry and trips the next vm.startPrank ("cannot overwrite a prank ...").
         vault = new HouseBankroll(chip, owner, MAX_BET_BPS, MAX_EXPOSURE_BPS);
 
         dice = new Dice(vault, EDGE_BPS);

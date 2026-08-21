@@ -21,7 +21,6 @@ contract BankrollSolvencyTest is Test {
 
     function setUp() public {
         chip = new MockERC20();
-        vm.prank(owner);
         vault = new HouseBankroll(chip, owner, 1_000, 5_000); // 10% / 50%
 
         handler = new BankrollHandler(vault, chip);

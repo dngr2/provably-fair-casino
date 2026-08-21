@@ -271,7 +271,6 @@ contract SlotsTest is BaseTest {
 
     function test_reentrancy_onResolvePayoutIsBlocked() public {
         ReentrantChip evil = new ReentrantChip();
-        vm.prank(owner);
         HouseBankroll evilVault = new HouseBankroll(IERC20(address(evil)), owner, MAX_BET_BPS, MAX_EXPOSURE_BPS);
         evil.setTarget(address(evilVault));
 
