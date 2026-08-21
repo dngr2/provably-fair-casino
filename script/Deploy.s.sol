@@ -8,6 +8,7 @@ import {HouseBankroll} from "../src/HouseBankroll.sol";
 import {Dice} from "../src/games/Dice.sol";
 import {CoinFlip} from "../src/games/CoinFlip.sol";
 import {Roulette} from "../src/games/Roulette.sol";
+import {Slots} from "../src/games/Slots.sol";
 
 /// @notice Deploys the reference casino: a play-money chip, the bankroll vault,
 ///         and the three games, wiring the games into the vault.
@@ -23,7 +24,10 @@ contract Deploy is Script {
     uint256 internal constant MAX_BET_BPS = 1_000; // 10% of assets per bet
     uint256 internal constant MAX_EXPOSURE_BPS = 5_000; // 50% aggregate exposure
 
-    function run() external returns (ChipToken chip, HouseBankroll vault, Dice dice, CoinFlip coin, Roulette roulette) {
+    function run()
+        external
+        returns (ChipToken chip, HouseBankroll vault, Dice dice, CoinFlip coin, Roulette roulette, Slots slots)
+    {
         uint256 pk = vm.envUint("PRIVATE_KEY");
         address deployer = vm.addr(pk);
 
@@ -35,10 +39,12 @@ contract Deploy is Script {
         dice = new Dice(vault, EDGE_BPS);
         coin = new CoinFlip(vault, EDGE_BPS);
         roulette = new Roulette(vault); // structural single-zero edge; no edgeBps
+        slots = new Slots(vault); // structural paytable edge; no edgeBps
 
         vault.registerGame(address(dice));
         vault.registerGame(address(coin));
         vault.registerGame(address(roulette));
+        vault.registerGame(address(slots));
 
         vm.stopBroadcast();
 
@@ -47,5 +53,6 @@ contract Deploy is Script {
         console2.log("Dice          ", address(dice));
         console2.log("CoinFlip      ", address(coin));
         console2.log("Roulette      ", address(roulette));
+        console2.log("Slots         ", address(slots));
     }
 }

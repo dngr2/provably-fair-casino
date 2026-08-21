@@ -223,8 +223,7 @@ abstract contract CommitRevealGame is ReentrancyGuard {
         if (bh == bytes32(0)) revert EntropyUnavailable(); // aged out => must void
 
         uint256 rnd = uint256(keccak256(abi.encode(b.revealedSeed, bh, betId)));
-        (bool win, uint256 roll) = _evaluate(b, rnd);
-        uint256 payout = win ? b.grossPayout : 0;
+        (bool win, uint256 roll, uint256 payout) = _resolveOutcome(b, rnd);
 
         b.status = Status.Resolved;
         bankroll.settle(b.reservationId, b.player, payout);
@@ -261,6 +260,24 @@ abstract contract CommitRevealGame is ReentrancyGuard {
     /// @dev Evaluate a resolved bet's randomness into a win flag and a display
     ///      roll value. Implemented by each game.
     function _evaluate(Bet memory b, uint256 rnd) internal view virtual returns (bool win, uint256 roll);
+
+    /// @dev Resolve randomness into (win, display roll, payout). The DEFAULT is
+    ///      the binary model shared by Dice / CoinFlip / Roulette: a bet either
+    ///      wins its single reserved gross payout or loses (0). Games with
+    ///      VARIABLE payouts — e.g. Slots, whose different symbol combos pay
+    ///      different multiples up to the reserved top jackpot — override this to
+    ///      compute the exact combo payout. The returned `payout` MUST be
+    ///      `<= b.grossPayout` (the amount reserved at bet time); the bankroll
+    ///      also enforces this on `settle`, so solvency holds regardless.
+    function _resolveOutcome(Bet memory b, uint256 rnd)
+        internal
+        view
+        virtual
+        returns (bool win, uint256 roll, uint256 payout)
+    {
+        (win, roll) = _evaluate(b, rnd);
+        payout = win ? b.grossPayout : 0;
+    }
 
     // ---------------------------------------------------------------------
     // Views / helpers

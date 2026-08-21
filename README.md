@@ -1,8 +1,8 @@
 # Provably-Fair Casino Primitives
 
 A **reference implementation** of provably-fair, on-chain casino game mechanics:
-a house-bankroll vault plus three games (dice + coinflip + European roulette)
-built on a commit-reveal + future-blockhash randomness pattern.
+a house-bankroll vault plus four games (dice + coinflip + European roulette +
+3-reel slots) built on a commit-reveal + future-blockhash randomness pattern.
 
 > **This is an open-source reference / research primitive, MIT-licensed. It is
 > NOT an operated gambling service.** There is no fiat on-ramp, no operator
@@ -26,6 +26,7 @@ built on a commit-reveal + future-blockhash randomness pattern.
 | `src/games/Dice.sol` | "Roll under": pick a target in `[1,99]`, win if a uniform roll in `[0,99]` is below it. |
 | `src/games/CoinFlip.sol` | Heads/tails at (near) even money. |
 | `src/games/Roulette.sol` | European single-zero roulette (37 pockets `0..36`): straight-up, red/black, even/odd, low/high, dozen and column bets at standard payouts. |
+| `src/games/Slots.sol` | 3-reel slot machine: a weighted 6-symbol reel strip, per-symbol three-of-a-kind paytable up to a `1000×` jackpot, structural `8.06%` house edge. |
 | `src/ChipToken.sol` | Play-money ERC-20 with a permissionless faucet. Not money. |
 
 ---
@@ -184,6 +185,69 @@ corner bets are intentionally omitted to keep the reference focused.)
 
 ---
 
+## Slots (3-reel)
+
+`src/games/Slots.sol` reuses the **same** `HouseBankroll` vault and the **same**
+`CommitRevealGame` commit → reveal → resolve (| void) lifecycle — just another
+registered game. A spin resolves the shared RNG into one 256-bit word, splits it
+into **three independent 64-bit slices** (one per reel), and maps each slice
+through a **weighted reel strip** (`STRIP = 100` stops) to one of six symbols.
+Every symbol's per-reel probability is therefore explicit and publicly known:
+
+| Symbol | id | weight | per-reel probability | stop range |
+| --- | --- | --- | --- | --- |
+| Cherry | 0 | 30 | 0.30 | `[0, 30)` |
+| Lemon | 1 | 25 | 0.25 | `[30, 55)` |
+| Bell | 2 | 20 | 0.20 | `[55, 75)` |
+| Bar | 3 | 15 | 0.15 | `[75, 90)` |
+| Seven | 4 | 8 | 0.08 | `[90, 98)` |
+| Diamond | 5 | 2 | 0.02 | `[98, 100)` |
+
+**Paytable** (total return = `stake × multiplier`; only the single best line
+pays):
+
+| Combo | multiplier | per-spin probability |
+| --- | --- | --- |
+| 3× Diamond (**jackpot**) | `1000` | `0.02³ = 8.0e-6` |
+| 3× Seven | `200` | `0.08³ = 5.12e-4` |
+| 3× Bar | `50` | `0.15³ = 3.375e-3` |
+| 3× Bell | `20` | `0.20³ = 8.0e-3` |
+| 3× Lemon | `10` | `0.25³ = 1.5625e-2` |
+| 3× Cherry | `5` | `0.30³ = 2.70e-2` |
+| exactly two Cherries | `1` (money-back push) | `3·0.30²·0.70 = 0.189` |
+
+Three cherries score as the 5× line, so a triple always strictly beats a pair.
+
+**RTP / house edge (computed, house-favorable).** Expected return per staked chip
+is `Σ probability × multiplier`:
+
+```
+RTP = 8e-6·1000 + 5.12e-4·200 + 3.375e-3·50 + 8e-3·20
+    + 1.5625e-2·10 + 2.70e-2·5 + 0.189·1
+    = 4597 / 5000 = 0.9194   (91.94%)
+
+house edge = 1 − RTP = 403 / 5000 = 0.0806   (8.06%, i.e. 806 bps)
+```
+
+Like roulette, the edge is **structural** — it lives in the gap between the
+paytable multipliers and the symbol probabilities, not in a shaved `edgeBps`
+(fixed at a nominal `806` bps for reference only). Because a spin can land
+anything from `0` up to the `1000×` jackpot, **every spin reserves exactly
+`1000 × stake`** (the top jackpot) from the bankroll at bet time, bounding LP
+exposure to the worst case; resolve then settles the actual combo payout (always
+`≤` the reserved gross), and void-on-expiry refunds the stake and releases the
+reservation exactly once. Both the RTP-is-house-favorable property and the
+symbol distribution matching the weight table are verified by statistical tests
+over many resolved spins with varied seeds.
+
+> The compliance framing is unchanged: slots is an open-source **reference /
+> research primitive**, play-money chips, no operator custody / fiat / KYC.
+> Deploying it to accept real-money wagers from the public may require gambling
+> licensing and KYC/AML in your jurisdiction — **the deployer's responsibility,
+> not this code's.**
+
+---
+
 ## Testing
 
 ```bash
@@ -192,29 +256,32 @@ forge build --sizes          # all contracts < EIP-170 (24,576 B)
 forge test
 ```
 
-102 tests cover: vault accounting and access control; the exposure/max-bet caps;
+132 tests cover: vault accounting and access control; the exposure/max-bet caps;
 withdrawals respecting reservations; reentrancy on settle/resolve via a malicious
-chip; full dice/coinflip/roulette lifecycles including win/loss/void/refund; the
-exact house edge (Dice/CoinFlip) and the structural single-zero edge (Roulette,
-per bet type); each roulette bet type paying correctly on a win and losing on a
-loss, `0`-handling, and reservation == exact max payout; a statistical
-win-frequency / house-edge check over many resolved bets; the provably-fair
-guarantees (house can't grind, neither party alone controls the outcome,
-commitment binding, reveal-precedes-entropy); and **two stateful solvency
-invariants** — the generic bankroll handler and a roulette handler that drives
-real commit-reveal roulette bets through the shared vault.
+chip; full dice/coinflip/roulette/slots lifecycles including win/loss/void/refund;
+the exact house edge (Dice/CoinFlip) and the structural edge (Roulette per bet
+type; Slots per paytable); each roulette bet type and each slots combo paying
+its exact multiplier on a win and losing on a loss, and reservation == exact max
+payout (Slots reserves the `1000×` jackpot, settles the variable combo payout);
+statistical win-frequency / house-edge checks and, for slots, a symbol-distribution
+check matching the weight table; the provably-fair guarantees (house can't grind,
+neither party alone controls the outcome, commitment binding,
+reveal-precedes-entropy); and **three stateful solvency invariants** — the generic
+bankroll handler, a roulette handler, and a slots handler driving real
+commit-reveal bets through the shared vault.
 
-Both solvency invariants are proven **non-hollow**: they run under
+All three solvency invariants are proven **non-hollow**: they run under
 `fail-on-revert = true` (pinned inline) with **12,800 calls and 0 reverts** each,
-the roulette handler making thousands of real `openBet` / `resolveAll` /
-`voidAll` calls with live roulette reservations open at check time. Mutations —
-failing to release a reservation on settle, breaking a payout multiplier, or
-breaking the `0`-loses logic — each make a test fail.
+the game handlers making thousands of real `openBet` / `resolveAll` / `voidAll`
+calls with live reservations open at check time. Mutations — failing to release a
+reservation on settle, breaking a payout multiplier, breaking the `0`-loses logic,
+or breaking a slots symbol mapping — each make a test fail.
 
 ```bash
-# prove the invariants are not hollow (generic bankroll + roulette handlers)
+# prove the invariants are not hollow (generic bankroll + roulette + slots handlers)
 FOUNDRY_INVARIANT_FAIL_ON_REVERT=true forge test --match-contract BankrollSolvencyTest
 FOUNDRY_INVARIANT_FAIL_ON_REVERT=true forge test --match-contract RouletteSolvencyTest
+FOUNDRY_INVARIANT_FAIL_ON_REVERT=true forge test --match-contract SlotsSolvencyTest
 ```
 
 ---
@@ -225,8 +292,8 @@ FOUNDRY_INVARIANT_FAIL_ON_REVERT=true forge test --match-contract RouletteSolven
 PRIVATE_KEY=0x... forge script script/Deploy.s.sol --rpc-url <RPC> --broadcast
 ```
 
-Deploys the chip, the bankroll, and all three games (dice, coinflip, roulette),
-and registers the games. This wires up **play-money** contracts. See the
+Deploys the chip, the bankroll, and all four games (dice, coinflip, roulette,
+slots), and registers the games. This wires up **play-money** contracts. See the
 compliance framing at the top.
 
 ---
@@ -280,6 +347,30 @@ A dedicated roulette solvency invariant (`RouletteSolvencyTest`) drives real
 commit-reveal roulette bets through the shared vault under
 `fail_on_revert = true` (12,800 calls, 0 reverts, live reservations at check
 time). Suite: 64 -> 102 tests, all green; eight solvency invariants total.
+
+---
+
+## 3-reel slots (v4)
+
+Added `src/games/Slots.sol` as a fourth game on the **same** bankroll and the
+**same** `CommitRevealGame` base. A spin splits one RNG word into three
+independent reel slices, maps each through a weighted 6-symbol strip
+(Cherry/Lemon/Bell/Bar/Seven/Diamond), and scores a per-symbol three-of-a-kind
+paytable (`5×…1000×`) plus a two-cherry money-back push. The edge is
+**structural** — the gap between multipliers and symbol probabilities — giving a
+computed **RTP of 91.94% (8.06% house edge)**; see the Slots section above for
+the full weight/paytable tables and the RTP derivation.
+
+Because a spin's payout ranges from `0` to the `1000×` jackpot, this is the first
+game with **variable** payouts, so the shared base grew one hook: `resolve` now
+calls an overridable `_resolveOutcome` (default = the existing binary
+win-gross/lose-0, unchanged for Dice/CoinFlip/Roulette) which Slots overrides to
+settle the exact combo payout — always `≤` the reserved jackpot gross, so
+solvency is untouched. A dedicated `SlotsSolvencyTest` drives real commit-reveal
+spins (jackpot-sized reservations, variable settlements) through the shared vault
+under `fail_on_revert = true` (12,800 calls, 0 reverts). Statistical tests confirm
+the house edge is favorable and the symbol distribution matches the weight table.
+Suite: 102 -> 132 tests, all green; twelve solvency invariants total.
 
 ---
 
