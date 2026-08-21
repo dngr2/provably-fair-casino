@@ -7,9 +7,10 @@ import {ChipToken} from "../src/ChipToken.sol";
 import {HouseBankroll} from "../src/HouseBankroll.sol";
 import {Dice} from "../src/games/Dice.sol";
 import {CoinFlip} from "../src/games/CoinFlip.sol";
+import {Roulette} from "../src/games/Roulette.sol";
 
 /// @notice Deploys the reference casino: a play-money chip, the bankroll vault,
-///         and the two games, wiring the games into the vault.
+///         and the three games, wiring the games into the vault.
 ///
 /// @dev REFERENCE DEPLOYMENT ONLY. This wires up play-money contracts for study
 ///      and testnet use. Deploying anything resembling this to accept real-money
@@ -22,7 +23,7 @@ contract Deploy is Script {
     uint256 internal constant MAX_BET_BPS = 1_000; // 10% of assets per bet
     uint256 internal constant MAX_EXPOSURE_BPS = 5_000; // 50% aggregate exposure
 
-    function run() external returns (ChipToken chip, HouseBankroll vault, Dice dice, CoinFlip coin) {
+    function run() external returns (ChipToken chip, HouseBankroll vault, Dice dice, CoinFlip coin, Roulette roulette) {
         uint256 pk = vm.envUint("PRIVATE_KEY");
         address deployer = vm.addr(pk);
 
@@ -33,9 +34,11 @@ contract Deploy is Script {
 
         dice = new Dice(vault, EDGE_BPS);
         coin = new CoinFlip(vault, EDGE_BPS);
+        roulette = new Roulette(vault); // structural single-zero edge; no edgeBps
 
         vault.registerGame(address(dice));
         vault.registerGame(address(coin));
+        vault.registerGame(address(roulette));
 
         vm.stopBroadcast();
 
@@ -43,5 +46,6 @@ contract Deploy is Script {
         console2.log("HouseBankroll ", address(vault));
         console2.log("Dice          ", address(dice));
         console2.log("CoinFlip      ", address(coin));
+        console2.log("Roulette      ", address(roulette));
     }
 }

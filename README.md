@@ -1,8 +1,8 @@
 # Provably-Fair Casino Primitives
 
 A **reference implementation** of provably-fair, on-chain casino game mechanics:
-a house-bankroll vault plus two games (dice + coinflip) built on a commit-reveal
-+ future-blockhash randomness pattern.
+a house-bankroll vault plus three games (dice + coinflip + European roulette)
+built on a commit-reveal + future-blockhash randomness pattern.
 
 > **This is an open-source reference / research primitive, MIT-licensed. It is
 > NOT an operated gambling service.** There is no fiat on-ramp, no operator
@@ -25,6 +25,7 @@ a house-bankroll vault plus two games (dice + coinflip) built on a commit-reveal
 | `src/games/CommitRevealGame.sol` | Shared base: the commit → reveal → resolve (\| void) lifecycle and the provably-fair randomness. |
 | `src/games/Dice.sol` | "Roll under": pick a target in `[1,99]`, win if a uniform roll in `[0,99]` is below it. |
 | `src/games/CoinFlip.sol` | Heads/tails at (near) even money. |
+| `src/games/Roulette.sol` | European single-zero roulette (37 pockets `0..36`): straight-up, red/black, even/odd, low/high, dozen and column bets at standard payouts. |
 | `src/ChipToken.sol` | Play-money ERC-20 with a permissionless faucet. Not money. |
 
 ---
@@ -136,6 +137,53 @@ keeps `edgeBps` of every wagered chip in expectation.
 
 ---
 
+## Roulette (European, single-zero)
+
+`src/games/Roulette.sol` reuses the **same** `HouseBankroll` vault and the
+**same** `CommitRevealGame` commit → reveal → resolve (| void) lifecycle as Dice
+and CoinFlip — it is just another registered game. A spin resolves to a uniform
+pocket in `[0, 36]` via `keccak256(clientSeed, blockhash(targetBlock), betId) %
+37`; the bet's max payout is reserved from the bankroll at bet time, so LP
+exposure is bounded exactly, and settle/refund/void-on-expiry work identically to
+the other games.
+
+Unlike Dice/CoinFlip, roulette does **not** shave a configurable `edgeBps` off
+the multiplier. Its house edge is **structural**: the wheel has 37 pockets but
+every bet pays as if there were 36. The multipliers are the standard European
+ones (total return = `stake × multiplier`):
+
+| Bet type | Selection | Odds | Win pockets | Multiplier |
+| --- | --- | --- | --- | --- |
+| Straight-up | a number `0..36` | 35:1 | 1 / 37 | `stake × 36` |
+| Red / Black | — | 1:1 | 18 / 37 | `stake × 2` |
+| Even / Odd | — | 1:1 | 18 / 37 | `stake × 2` |
+| Low (1–18) / High (19–36) | — | 1:1 | 18 / 37 | `stake × 2` |
+| Dozen (1–12, 13–24, 25–36) | `0/1/2` | 2:1 | 12 / 37 | `stake × 3` |
+| Column (`p%3==1 / ==2 / ==0`) | `0/1/2` | 2:1 | 12 / 37 | `stake × 3` |
+
+The single **`0`** pocket loses every even-money, dozen and column bet, and wins
+only a straight-up bet placed on `0`. For **every** bet type the expected return
+is identical:
+
+```
+E[return] = P(win) × multiplier × stake = (k/37) × (36/k) × stake = (36/37) × stake
+```
+
+so the house keeps `1/37 = 2.7027…%` of every wagered chip regardless of bet
+type. This is verified by a statistical test over many resolved spins with varied
+seeds (house-favorable for each bet family) plus an all-pockets check of the win
+predicate. (`edgeBps` is fixed at a nominal `270` bps for reference only and is
+not used in the payout math — the edge lives in the 37th pocket. Split / street /
+corner bets are intentionally omitted to keep the reference focused.)
+
+> The compliance framing is unchanged: roulette is an open-source **reference /
+> research primitive**, play-money chips, no operator custody / fiat / KYC.
+> Deploying it to accept real-money wagers from the public may require gambling
+> licensing and KYC/AML in your jurisdiction — **the deployer's responsibility,
+> not this code's.**
+
+---
+
 ## Testing
 
 ```bash
@@ -144,22 +192,29 @@ forge build --sizes          # all contracts < EIP-170 (24,576 B)
 forge test
 ```
 
-61 tests cover: vault accounting and access control; the exposure/max-bet caps;
-withdrawals respecting reservations; reentrancy on settle via a malicious chip;
-full dice/coinflip lifecycles including win/loss/void/refund; the exact house
-edge; a statistical win-frequency check over many resolved bets; the
-provably-fair guarantees (house can't grind, neither party alone controls the
-outcome, commitment binding, reveal-precedes-entropy); and a **stateful solvency
-invariant**.
+102 tests cover: vault accounting and access control; the exposure/max-bet caps;
+withdrawals respecting reservations; reentrancy on settle/resolve via a malicious
+chip; full dice/coinflip/roulette lifecycles including win/loss/void/refund; the
+exact house edge (Dice/CoinFlip) and the structural single-zero edge (Roulette,
+per bet type); each roulette bet type paying correctly on a win and losing on a
+loss, `0`-handling, and reservation == exact max payout; a statistical
+win-frequency / house-edge check over many resolved bets; the provably-fair
+guarantees (house can't grind, neither party alone controls the outcome,
+commitment binding, reveal-precedes-entropy); and **two stateful solvency
+invariants** — the generic bankroll handler and a roulette handler that drives
+real commit-reveal roulette bets through the shared vault.
 
-The solvency invariant is proven **non-hollow**: it runs under
-`fail-on-revert = true` (pinned inline) with **12,800 calls and 0 reverts**, and
-a mutation that fails to release a reservation on settle makes it fail
-(`balance < totalReserved`).
+Both solvency invariants are proven **non-hollow**: they run under
+`fail-on-revert = true` (pinned inline) with **12,800 calls and 0 reverts** each,
+the roulette handler making thousands of real `openBet` / `resolveAll` /
+`voidAll` calls with live roulette reservations open at check time. Mutations —
+failing to release a reservation on settle, breaking a payout multiplier, or
+breaking the `0`-loses logic — each make a test fail.
 
 ```bash
-# prove the invariant is not hollow
+# prove the invariants are not hollow (generic bankroll + roulette handlers)
 FOUNDRY_INVARIANT_FAIL_ON_REVERT=true forge test --match-contract BankrollSolvencyTest
+FOUNDRY_INVARIANT_FAIL_ON_REVERT=true forge test --match-contract RouletteSolvencyTest
 ```
 
 ---
@@ -170,8 +225,9 @@ FOUNDRY_INVARIANT_FAIL_ON_REVERT=true forge test --match-contract BankrollSolven
 PRIVATE_KEY=0x... forge script script/Deploy.s.sol --rpc-url <RPC> --broadcast
 ```
 
-Deploys the chip, the bankroll, and both games, and registers the games. This
-wires up **play-money** contracts. See the compliance framing at the top.
+Deploys the chip, the bankroll, and all three games (dice, coinflip, roulette),
+and registers the games. This wires up **play-money** contracts. See the
+compliance framing at the top.
 
 ---
 
@@ -209,6 +265,21 @@ path. Coverage was expanded (deregistration lifecycle) and a mutation check
 
 Suite: 61 -> 64 tests, all green; four solvency invariants at 12,800 calls each,
 0 reverts under `fail_on_revert = true`.
+
+---
+
+## European roulette (v3)
+
+Added `src/games/Roulette.sol` as a third game on the **same** bankroll and the
+**same** `CommitRevealGame` base — no new randomness, custody or accounting path.
+Straight-up (35:1), red/black, even/odd, low/high (1:1), and dozen/column (2:1)
+bets; the max payout is reserved at bet time so LP exposure stays bounded, and
+the single-zero edge is structural (paying 36 on a 37-pocket wheel → `1/37`
+house edge, identical across all bet types — verified statistically per type).
+A dedicated roulette solvency invariant (`RouletteSolvencyTest`) drives real
+commit-reveal roulette bets through the shared vault under
+`fail_on_revert = true` (12,800 calls, 0 reverts, live reservations at check
+time). Suite: 64 -> 102 tests, all green; eight solvency invariants total.
 
 ---
 

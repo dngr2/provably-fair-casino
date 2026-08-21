@@ -5,15 +5,17 @@ import {Test} from "forge-std/Test.sol";
 import {HouseBankroll} from "../src/HouseBankroll.sol";
 import {Dice} from "../src/games/Dice.sol";
 import {CoinFlip} from "../src/games/CoinFlip.sol";
+import {Roulette} from "../src/games/Roulette.sol";
 import {CommitRevealGame} from "../src/games/CommitRevealGame.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
 
-/// @dev Shared fixture: a funded bankroll with Dice + CoinFlip registered.
+/// @dev Shared fixture: a funded bankroll with Dice + CoinFlip + Roulette registered.
 abstract contract BaseTest is Test {
     MockERC20 internal chip;
     HouseBankroll internal vault;
     Dice internal dice;
     CoinFlip internal coin;
+    Roulette internal roulette;
 
     address internal owner = address(0xA11CE);
     address internal lp = address(0x1D);
@@ -32,10 +34,12 @@ abstract contract BaseTest is Test {
 
         dice = new Dice(vault, EDGE_BPS);
         coin = new CoinFlip(vault, EDGE_BPS);
+        roulette = new Roulette(vault);
 
         vm.startPrank(owner);
         vault.registerGame(address(dice));
         vault.registerGame(address(coin));
+        vault.registerGame(address(roulette));
         vm.stopPrank();
 
         // Seed the bankroll with LP liquidity.
@@ -114,5 +118,52 @@ abstract contract BaseTest is Test {
             if (win == wantWin) return e;
         }
         revert("no entropy found");
+    }
+
+    // --- roulette helpers ------------------------------------------------
+
+    /// @dev The pocket a spin lands on for given (seed, entropy, betId).
+    function _roulettePocket(uint256 betId, bytes32 seed, bytes32 entropy) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encode(seed, entropy, betId))) % 37;
+    }
+
+    /// @dev Deterministically find an entropy value producing an exact pocket,
+    ///      so lifecycle tests are reproducible (no fuzz flakiness).
+    function _findRouletteEntropy(uint256 betId, bytes32 seed, uint256 wantPocket) internal pure returns (bytes32) {
+        for (uint256 i = 0; i < 20_000; i++) {
+            bytes32 e = keccak256(abi.encode("roulette-entropy", i));
+            if (_roulettePocket(betId, seed, e) == wantPocket) return e;
+        }
+        revert("no entropy found");
+    }
+
+    /// @dev Full roulette bet lifecycle landing on an exact chosen pocket.
+    function _playRoulette(
+        address who,
+        Roulette.BetType betType,
+        uint256 selection,
+        uint256 stake,
+        bytes32 seed,
+        uint256 wantPocket
+    ) internal returns (uint256 betId, uint256 pocket, bool win) {
+        _fund(who, stake);
+        vm.startPrank(who);
+        chip.approve(address(roulette), stake);
+        betId = roulette.placeBet(_commit(who, seed), betType, selection, stake);
+        vm.stopPrank();
+
+        bytes32 entropy = _findRouletteEntropy(betId, seed, wantPocket);
+
+        (,, uint64 revealDeadline, uint64 targetBlock,,,,) = roulette.getBet(betId);
+        vm.roll(revealDeadline);
+        vm.prank(who);
+        roulette.reveal(betId, seed);
+
+        vm.roll(uint256(targetBlock) + 1);
+        vm.setBlockhash(targetBlock, entropy);
+        roulette.resolve(betId);
+
+        pocket = _roulettePocket(betId, seed, entropy);
+        win = roulette.isWinningPocket(betType, selection, pocket);
     }
 }
