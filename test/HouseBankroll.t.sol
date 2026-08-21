@@ -246,6 +246,82 @@ contract HouseBankrollTest is BaseTest {
         assertEq(vault.decimals(), 24);
     }
 
+    // --- deregistration must not strand live reservations ----------------
+
+    /// @dev A game deregistered while it still has an OPEN bet must remain able
+    ///      to wind that bet down (resolve). Otherwise the reservation is stuck
+    ///      open forever and its LP funds are permanently locked. The contract
+    ///      documents exactly this guarantee ("does not touch its open bets").
+    function test_deregisteredGame_canStillResolveOpenBet() public {
+        bytes32 seed = keccak256("strand-seed");
+        uint256 stake = 100e18;
+
+        _fund(player, stake);
+        vm.startPrank(player);
+        chip.approve(address(dice), stake);
+        uint256 betId = dice.placeBet(_commit(player, seed), 50, stake);
+        vm.stopPrank();
+
+        (,, uint64 revealDeadline, uint64 targetBlock,,,, uint256 resId) = dice.getBet(betId);
+        vm.roll(revealDeadline);
+        vm.prank(player);
+        dice.reveal(betId, seed);
+
+        // Owner pulls the game's registration WHILE the bet is still open.
+        vm.prank(owner);
+        vault.deregisterGame(address(dice));
+
+        // Entropy block arrives; anyone resolves. This must NOT revert.
+        bytes32 entropy = _findDiceEntropy(betId, seed, 50, false); // deterministic loss
+        vm.roll(uint256(targetBlock) + 1);
+        vm.setBlockhash(targetBlock, entropy);
+
+        uint256 reservedBefore = vault.totalReserved();
+        dice.resolve(betId);
+
+        // Reservation released; LP funds freed instead of locked forever.
+        (,, bool open) = vault.getReservation(resId);
+        assertFalse(open, "reservation must be released after resolve");
+        assertEq(vault.totalReserved(), reservedBefore - dice.quotePayout(50, stake));
+    }
+
+    /// @dev Same guarantee via the void path: a deregistered game must still be
+    ///      able to refund a never-resolved bet.
+    function test_deregisteredGame_canStillVoidOpenBet() public {
+        bytes32 seed = keccak256("strand-seed-2");
+        uint256 stake = 100e18;
+
+        _fund(player, stake);
+        vm.startPrank(player);
+        chip.approve(address(dice), stake);
+        uint256 betId = dice.placeBet(_commit(player, seed), 50, stake);
+        vm.stopPrank();
+
+        (,, uint64 revealDeadline,,,,, uint256 resId) = dice.getBet(betId);
+
+        vm.prank(owner);
+        vault.deregisterGame(address(dice));
+
+        // Reveal window lapses with no reveal -> voidable. Must NOT revert.
+        vm.roll(uint256(revealDeadline) + 1);
+        uint256 playerBefore = chip.balanceOf(player);
+        dice.voidBet(betId);
+
+        assertEq(chip.balanceOf(player), playerBefore + stake, "stake must be refunded");
+        (,, bool open) = vault.getReservation(resId);
+        assertFalse(open, "reservation must be released after void");
+        assertEq(vault.totalReserved(), 0);
+    }
+
+    /// @dev But a deregistered game must NOT be able to open NEW reservations.
+    function test_deregisteredGame_cannotOpenNewReservation() public {
+        vm.prank(owner);
+        vault.deregisterGame(gameActor);
+        vm.prank(gameActor);
+        vm.expectRevert(HouseBankroll.NotGame.selector);
+        vault.reserve(1e18, 2e18);
+    }
+
     // --- reentrancy on the chip token ------------------------------------
 
     function test_reentrancy_onSettleIsBlocked() public {

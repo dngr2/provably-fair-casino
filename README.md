@@ -175,6 +175,43 @@ wires up **play-money** contracts. See the compliance framing at the top.
 
 ---
 
+## Deep dive (v2)
+
+A second, adversarial pass focused on the two places LP funds can leak: the
+bankroll accounting and the reservation lifecycle.
+
+**One genuine bug, fixed.** `settle` and `refund` were gated by `onlyGame`,
+which checks *current* registration. But `deregisterGame` is documented to leave
+a game's open bets settleable "so no funds get stuck." The two contradicted each
+other: deregistering a game while it held an open bet made `resolve`/`voidBet`
+revert with `NotGame`, so that reservation could **never** be released —
+`totalReserved` stayed inflated and the backing LP funds were locked forever.
+Fix: `settle`/`refund` no longer require current registration. They are already
+restricted to the reservation's originating game (`r.game == msg.sender`), and
+reservations can only be *created* by a registered game (`reserve` keeps
+`onlyGame`), so a deregistered game can wind its open bets down but cannot open
+new ones. Regression tests `test_deregisteredGame_canStillResolveOpenBet` /
+`_canStillVoidOpenBet` fail before the fix (`NotGame`) and pass after;
+`_cannotOpenNewReservation` pins the retained restriction.
+
+**Everything else audited sound.** The solvency invariant
+(`balance >= totalReserved`) is structural: every reserve re-checks against live
+`totalAssets`, `maxExposureBps <= 10000` keeps `totalReserved <= balance`, and
+both settle and refund shrink the balance by no more than they shrink
+`totalReserved`. Double-release is blocked (`r.open`), settle-above-reserve is
+blocked (`PayoutExceedsReserved`), resolve/void are mutually exclusive by
+`Status`, and both blockhash edges (current block, aged-out) are guarded. Payout
+math floors in the house's favour for all Dice targets and CoinFlip, so realised
+EV is always `-edgeBps` for the player. Reentrancy is covered on every mutating
+path. Coverage was expanded (deregistration lifecycle) and a mutation check
+(`settle` decrementing by `payout` instead of `r.gross`) is caught by
+`invariant_reservedMatchesGhost` and the loss-accounting unit test.
+
+Suite: 61 -> 64 tests, all green; four solvency invariants at 12,800 calls each,
+0 reverts under `fail_on_revert = true`.
+
+---
+
 ## License
 
 MIT. See `LICENSE`.

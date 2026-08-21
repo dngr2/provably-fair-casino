@@ -203,7 +203,13 @@ contract HouseBankroll is ERC4626, Ownable, ReentrancyGuard, IHouseBankroll {
     }
 
     /// @inheritdoc IHouseBankroll
-    function settle(uint256 id, address player, uint256 payout) external onlyGame nonReentrant {
+    /// @dev Not gated by `onlyGame`: settling an EXISTING reservation is
+    ///      restricted to the game that opened it (`r.game == msg.sender`), and
+    ///      reservations can only be created by a registered game via `reserve`.
+    ///      Gating on current registration instead would strand a deregistered
+    ///      game's live bets (reservation stuck open, LP funds locked forever),
+    ///      contradicting the deregisterGame guarantee.
+    function settle(uint256 id, address player, uint256 payout) external nonReentrant {
         Reservation storage r = _reservations[id];
         if (!r.open) revert ReservationClosed();
         if (r.game != msg.sender) revert WrongGame();
@@ -220,7 +226,10 @@ contract HouseBankroll is ERC4626, Ownable, ReentrancyGuard, IHouseBankroll {
     }
 
     /// @inheritdoc IHouseBankroll
-    function refund(uint256 id, address player, uint256 stake) external onlyGame nonReentrant {
+    /// @dev Not gated by `onlyGame`, for the same reason as `settle`: refunding
+    ///      an existing reservation is restricted to its originating game, and a
+    ///      deregistered game must still be able to wind its open bets down.
+    function refund(uint256 id, address player, uint256 stake) external nonReentrant {
         Reservation storage r = _reservations[id];
         if (!r.open) revert ReservationClosed();
         if (r.game != msg.sender) revert WrongGame();
